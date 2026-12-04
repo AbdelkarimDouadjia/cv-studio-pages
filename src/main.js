@@ -5,6 +5,7 @@ import {prepareDocument, checkpoint, restoreCheckpoint, languageVersion, importL
 import {readProvider, saveProvider, providerForKey} from './provider-storage.js';
 import {backupLimit, encryptBackup, decryptBackup} from './encrypted-backup.js';
 import {startLibrarySync} from './library-sync.js?v=3';
+import {backupFileName, githubDraftBackup} from './github-draft-backup.js';
 
 const ASSETS = {
   resume: "public/assets/cv-page-1.png",
@@ -197,6 +198,8 @@ const AI_CONFIG_KEY = 'cv-assistant-config-v1';
 const hosting = document.querySelector('meta[name="cv-hosted"]')?.content;
 const hosted = hosting === 'true';
 const githubPages = hosting === 'pages';
+const defaultDraftRepo = githubPages && location.hostname === 'abdelkarimdouadjia.github.io'
+  ? 'AbdelkarimDouadjia/cv-studio-drafts' : '';
 let aiConfig = {provider:'openai',baseUrl:PROVIDERS.openai.baseUrl,model:PROVIDERS.openai.model};
 try {
   const saved = JSON.parse(localStorage.getItem(AI_CONFIG_KEY) || 'null');
@@ -1021,7 +1024,7 @@ function renderLibrary(isResume) {
       <main class="library-main">
         <h1>${isResume ? "My Resumes" : "My Cover Letters"}</h1>
         ${hosted ? `<p class="save-state" data-sync-status role="status">${syncStatusHtml()}</p>` : ''}
-        <div class="library-toolbar"><p>${documents[activeKind].length} ${isResume ? 'resumes' : 'cover letters'}</p><button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><button class="outline-small" data-modal="encrypted-backup">${uiIcon('lock')}Secure backup</button><button class="outline-small" data-modal="more">${uiIcon('folder-open')}Manage documents</button></div>
+        <div class="library-toolbar"><p>${documents[activeKind].length} ${isResume ? 'resumes' : 'cover letters'}</p>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}GitHub backup</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><button class="outline-small" data-modal="encrypted-backup">${uiIcon('lock')}Secure backup</button><button class="outline-small" data-modal="more">${uiIcon('folder-open')}Manage documents</button></div>
         <div class="library-grid">
           <button class="new-doc" data-action="new-document">${icon.plus}<span>${isResume ? "New resume" : "New letter"}</span></button>
           ${documents[activeKind].map(d=>`<div class="library-document"><button class="doc-thumb" data-document-open="${escapeAttr(d.id)}" aria-label="Open ${escapeAttr(d.content.title)}"><span class="library-preview">${thumbnail(d)}</span></button><div class="library-title">${escapeHtml(d.content.title)}</div><div class="library-meta"><span class="language-tag">${d.language.toUpperCase()}</span><span>${escapeHtml(d.needsTranslation?'Translation pending':d.status)}</span><time datetime="${escapeAttr(d.updatedAt)}">${escapeHtml(new Date(d.updatedAt).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}))}</time></div><div class="library-actions"><button class="outline-small" data-library-edit="${escapeAttr(d.id)}">${uiIcon('pencil')}Rename</button><button class="outline-small" data-library-copy="${escapeAttr(d.id)}">${uiIcon('copy')}Duplicate</button></div></div>`).join('')}
@@ -1476,6 +1479,7 @@ function renderModal() {
     tracker: "Job Tracker",
     revisions: "Saved checkpoints",
     "encrypted-backup": "Secure backup",
+    'github-backup': 'GitHub backup',
   };
   const title = state.ui.modal === 'add-content' ? 'Add content' : state.ui.modal === 'section-heading' ? 'Edit Heading' : titleMap[state.ui.modal] || "Details";
   return `
@@ -1490,6 +1494,21 @@ function renderModal() {
 }
 
 function renderModalBody(kind) {
+  if (kind === 'github-backup') {
+    return `<div class="modal-stack">
+      ${defaultDraftRepo ? `<a class="outline-small" target="_blank" rel="noopener" href="https://github.com/${defaultDraftRepo}/blob/main/${backupFileName}">${uiIcon('external-link')}Open private backup on GitHub</a>` : ''}
+      <label class="outline-small">${uiIcon('upload')}Import backup file<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label>
+      <details><summary>Save or restore directly</summary><div class="modal-stack">
+        <p>Use a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained GitHub token</a> limited to your private backup repository, with Contents read/write access. The token is not saved.</p>
+        <label class="flow-label"><span>Private repository</span><input class="flow-input" data-backup-repo value="${escapeAttr(defaultDraftRepo)}" placeholder="owner/repository" autocapitalize="off" spellcheck="false"></label>
+        <label class="flow-label"><span>GitHub token</span><input class="flow-input" data-github-token type="password" autocomplete="off"></label>
+        <button class="outline-small" data-github-backup="restore">${uiIcon('download')}Restore from GitHub</button>
+        <button class="outline-small" data-github-backup="save">${uiIcon('upload')}Save to GitHub</button>
+        <small>Save updates the shared backup for both CVs and letters. Restore adds editable copies. API keys are not included. Saves are manual.</small>
+      </div></details>
+      <p role="status" data-github-backup-status></p>
+    </div>`;
+  }
   if (kind === 'encrypted-backup') {
     return `<div class="modal-stack">
       <p>Back up your CVs, cover letters and saved provider keys together. Use a unique passphrase of at least 16 characters and keep it somewhere safe. You’ll need it to restore your backup.</p>
@@ -1561,7 +1580,7 @@ function renderModalBody(kind) {
     </div>`;
   }
   if (kind === "more") {
-    return `<div class="modal-stack"><button class="outline-small" data-action="rename-doc">Rename document</button><button class="outline-small" data-action="duplicate-doc">Duplicate document</button><button class="outline-small" data-modal="filename">Manage download filename</button><button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><label class="outline-small">${uiIcon('upload')}Import backup<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label><label><input type="checkbox" data-replace-pdf-drafts> Replace drafts that have the same original PDF</label><button class="delete-button" data-action="reset-doc">Reset to uploaded content</button></div>`;
+    return `<div class="modal-stack"><button class="outline-small" data-action="rename-doc">Rename document</button><button class="outline-small" data-action="duplicate-doc">Duplicate document</button><button class="outline-small" data-modal="filename">Manage download filename</button>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}GitHub backup</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><label class="outline-small">${uiIcon('upload')}Import backup<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label><label><input type="checkbox" data-replace-pdf-drafts> Replace drafts that have the same original PDF</label><button class="delete-button" data-action="reset-doc">Reset to uploaded content</button></div>`;
   }
   if (kind === "filename") {
     const { isResume } = getContext();
@@ -1716,6 +1735,9 @@ function bindEvents() {
   document.querySelectorAll('[data-secure-backup]').forEach(button => {
     button.addEventListener('click', () => runSecureBackup(button.dataset.secureBackup));
   });
+  document.querySelectorAll('[data-github-backup]').forEach(button => {
+    button.addEventListener('click', () => runGithubBackup(button.dataset.githubBackup));
+  });
   document.querySelector('[data-secure-backup-file]')?.addEventListener('change', event => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -1726,39 +1748,10 @@ function bindEvents() {
     if (!file) return;
     const replacePdfDrafts = document.querySelector('[data-replace-pdf-drafts]')?.checked;
     try {
-      if (file.size > 20*1024*1024) throw new Error('Backup is too large.');
-      const backup = JSON.parse(await file.text(),(key,value)=>{
-        if (['__proto__','constructor','prototype'].includes(key)) throw new Error('Invalid backup.');
-        return value;
-      });
-      const imported=importLibrary(backup);
-      storeDocument();
-      const kind=imported.resume.length?'resume':'letter';
-      const nextDocuments = {resume:[...documents.resume],letter:[...documents.letter]};
-      for (const type of ['resume','letter']) {
-        for (const doc of imported[type]) {
-          const pdf = doc.pdfReference?.pdf;
-          const index = replacePdfDrafts && typeof pdf === 'string' && pdf
-            ? nextDocuments[type].findIndex(existing => existing.status === 'draft' && existing.language === doc.language && existing.pdfReference?.pdf === pdf)
-            : -1;
-          if (index < 0) nextDocuments[type].push(doc);
-          else {
-            const existing = nextDocuments[type][index];
-            doc.id = existing.id;
-            doc.groupId = existing.groupId;
-            nextDocuments[type][index] = doc;
-          }
-        }
-      }
-      const nextIds = {...activeIds,[kind]:imported[kind][0].id};
-      try {localStorage.setItem(STORAGE_KEY,JSON.stringify({documents:nextDocuments,activeIds:nextIds,tracker:state.tracker}));}
-      catch {throw new Error('This browser does not have enough storage to import the backup.');}
-      documents = nextDocuments;
-      activeIds = nextIds;
-      loadDocument(kind);
-      state.ui.modal=null;navigate(kind==='resume'?'resume/content':'cover-letter/write');
-      render();showToast(`${imported.resume.length+imported.letter.length} documents imported. Your first imported document is open.`);
+      if (file.size > backupLimit) throw new Error('Backup is too large.');
+      restoreDocumentBackup(await file.text(),replacePdfDrafts);
     } catch (error) { showToast(error.message || 'Could not import backup.'); }
+    finally { event.target.value = ''; }
   });
   document.querySelectorAll('[data-entry-visible]').forEach(el=>el.addEventListener('click',()=>{
     const entry = getSectionEntries(el.dataset.entryVisible)[Number(el.dataset.index)];
@@ -2143,6 +2136,70 @@ function handleAction(action, event) {
 function designLink() {
   const settings = {...state.settings,backgroundImage:'',showPhoto:false};
   return `${location.origin}${location.pathname}#${activeKind === 'resume' ? 'resume' : 'cover-letter'}/customize?design=${encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(settings)))))}`;
+}
+
+function restoreDocumentBackup(source, replacePdfDrafts = false) {
+  const backup = JSON.parse(source,(key,value)=>{
+    if (['__proto__','constructor','prototype'].includes(key)) throw new Error('Invalid backup.');
+    return value;
+  });
+  const imported = importLibrary(backup);
+  storeDocument();
+  const kind = imported.resume.length ? 'resume' : 'letter';
+  const nextDocuments = {resume:[...documents.resume],letter:[...documents.letter]};
+  for (const type of ['resume','letter']) {
+    for (const doc of imported[type]) {
+      const pdf = doc.pdfReference?.pdf;
+      const index = replacePdfDrafts && typeof pdf === 'string' && pdf
+        ? nextDocuments[type].findIndex(existing => existing.status === 'draft' && existing.language === doc.language && existing.pdfReference?.pdf === pdf)
+        : -1;
+      if (index < 0) nextDocuments[type].push(doc);
+      else {
+        const existing = nextDocuments[type][index];
+        doc.id = existing.id;
+        doc.groupId = existing.groupId;
+        nextDocuments[type][index] = doc;
+      }
+    }
+  }
+  const nextIds = {...activeIds,[kind]:imported[kind][0].id};
+  try {localStorage.setItem(STORAGE_KEY,JSON.stringify({documents:nextDocuments,activeIds:nextIds,tracker:state.tracker}));}
+  catch {throw new Error('This browser does not have enough storage to import the backup.');}
+  documents = nextDocuments;
+  activeIds = nextIds;
+  loadDocument(kind);
+  state.ui.modal = null;
+  navigate(kind === 'resume' ? 'resume/content' : 'cover-letter/write');
+  render();
+  showToast(`${imported.resume.length + imported.letter.length} documents imported. Your first imported document is open.`);
+}
+
+let githubBackupBusy = false;
+async function runGithubBackup(action) {
+  if (githubBackupBusy) return;
+  if (action === 'save' && !confirm('Update the private GitHub backup with the drafts in this browser? The previous backup remains in the repository history.')) return;
+  const status = document.querySelector('[data-github-backup-status]');
+  const tokenInput = document.querySelector('[data-github-token]');
+  const repository = document.querySelector('[data-backup-repo]').value.trim();
+  const token = tokenInput.value.trim();
+  githubBackupBusy = true;
+  const buttons = [...document.querySelectorAll('[data-github-backup]')];
+  buttons.forEach(button => {button.disabled = true;});
+  status.textContent = action === 'save' ? 'Saving to GitHub...' : 'Restoring from GitHub...';
+  try {
+    if (action === 'save') {
+      await githubDraftBackup({repository,token,snapshot:await documentBackup()});
+      status.textContent = 'Private backup saved. Restore it on your other computer when you are ready.';
+    } else {
+      restoreDocumentBackup(await githubDraftBackup({repository,token}));
+    }
+    tokenInput.value = '';
+  } catch (error) {
+    status.textContent = error.message || 'Could not access the GitHub backup.';
+  } finally {
+    githubBackupBusy = false;
+    buttons.forEach(button => {button.disabled = false;});
+  }
 }
 
 let backupBusy = false;

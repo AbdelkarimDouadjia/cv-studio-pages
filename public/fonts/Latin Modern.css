@@ -1,0 +1,4 @@
+@font-face{font-family:'Latin Modern';src:url('/public/fonts/lmroman10-regular.otf');font-style:normal;font-weight:400;font-display:swap;}
+@font-face{font-family:'Latin Modern';src:url('/public/fonts/lmroman10-bold.otf');font-style:normal;font-weight:700;font-display:swap;}
+@font-face{font-family:'Latin Modern';src:url('/public/fonts/lmroman10-italic.otf');font-style:italic;font-weight:400;font-display:swap;}
+@font-face{font-family:'Latin Modern';src:url('/public/fonts/lmroman10-bolditalic.otf');font-style:italic;font-weight:700;font-display:swap;}

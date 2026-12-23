@@ -1,0 +1,49 @@
+name: Sommet B2 news
+# Each morning: collects French news for the site in /sommet-b2 and records it with a French voice.
+# The result replaces the branch `sommet-news`. This workflow never changes `main`.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sommet-news.yml', '.github/sommet/**']
+permissions:
+  contents: write
+concurrency:
+  group: sommet-news
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/sommet
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/cache@v6
+        with:
+          path: ~/voice
+          key: piper-siwis-1
+      - name: Collect the news
+        run: |
+          mkdir -p ~/out
+          git fetch -q --depth 1 origin sommet-news && git show FETCH_HEAD:news.json > ~/out/news.json || echo '{"updated":"","items":[]}' > ~/out/news.json
+          NEWS_OUT=~/out/news.json node .github/sommet/news.mjs
+      - name: Read it aloud, in French
+        continue-on-error: true
+        run: |
+          mkdir -p ~/voice
+          [ -d ~/voice/vits-piper-fr_FR-siwis-medium ] || curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2 | tar xj -C ~/voice
+          python3 -m venv /tmp/tts && /tmp/tts/bin/pip -q install piper-tts==1.9.2 numpy lameenc==1.9.0
+          node --experimental-strip-types --no-warnings .github/sommet/voice-news.ts ~/out/news.json > /tmp/list.json
+          /tmp/tts/bin/python .github/sommet/voice.py /tmp/list.json ~/voice/vits-piper-fr_FR-siwis-medium ~/out
+      - name: Replace the branch sommet-news
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd ~/out && git init -q -b sommet-news && git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Morning news'
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" sommet-news

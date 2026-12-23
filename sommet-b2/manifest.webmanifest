@@ -1,0 +1,1 @@
+{ "name": "Sommet B2", "short_name": "Sommet B2", "start_url": "./", "display": "standalone", "background_color": "#13a3b8", "theme_color": "#13a3b8", "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }] }

@@ -1,4 +1,4 @@
-import{W as e}from"./index-uHAVadmc.js";var t=(t,n)=>{let r=t.split(`,`).map(Number);return e(n).map((e,t)=>({...e,w:r[t]}))},n={A:t(`1,1,1,1,1,2,2,4,6,1`,`Je … à Paris depuis un an. (être)|suis
+import{W as e}from"./index-CH-VhZ84.js";var t=(t,n)=>{let r=t.split(`,`).map(Number);return e(n).map((e,t)=>({...e,w:r[t]}))},n={A:t(`1,1,1,1,1,2,2,4,6,1`,`Je … à Paris depuis un an. (être)|suis
 Nous … le train à huit heures. (prendre)|prenons
 Elle ne mange pas … viande.|de
 … est-ce que tu habites ? — À Lyon.|Où

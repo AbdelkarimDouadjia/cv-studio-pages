@@ -1,4 +1,5 @@
 """Records every French sentence of the site with an open French voice (Piper "siwis", CC BY 4.0).
+The second person of a dialogue is "pierre", from Piper "upmc" (CC BY-SA 4.0), in a folder next to the first voice.
 
     pip install piper-tts numpy lameenc
     node --experimental-strip-types scripts/voice-list.ts > list.json
@@ -16,12 +17,13 @@ NEWS = len(sys.argv) > 3
 OUT = Path(sys.argv[3]) if NEWS else Path(__file__).resolve().parent.parent / 'public' / 'voice'
 SAY = [(r'(?<=\d)[ \u202f\u00a0](?=\d{3}\b)', ''), (r'\b1er\b', 'premier'), (r'\bkm/h\b', 'kilomètres heure'), (r'(\d) h (\d)', r'\1 heures \2'), (r'(\d) h\b', r'\1 heures'),
        (r'\bDELF\b', 'delf'), (r'\bCV\b', 'cévé'), (r'\bB2\b', 'bé deux'), (r'\bB1\b', 'bé un'), (r' ?%', ' pour cent'), (r'[«»“”()]', ' '), (r'^[—–-]\s*', ''), (r'\s[—–]\s', ', ')]
-tts = None
+tts = {}
 
 def init(model):
-    global tts
     from piper_tts import PiperVoice
-    tts = PiperVoice.load(str(next(Path(model).glob('*.onnx'))))
+    tts[0] = PiperVoice.load(str(next(Path(model).glob('*.onnx'))))
+    second = list((Path(model).parent / 'vits-piper-fr_FR-upmc-medium').glob('*.onnx'))
+    if second: tts[1] = PiperVoice.load(str(second[0]))
 
 def pack(job):
     import lameenc, numpy as np
@@ -33,7 +35,8 @@ def pack(job):
         for a, b in SAY: text = re.sub(a, b, text)
         text = re.sub(r'\s+', ' ', text).strip()
         if not re.search(r'[.!?…]$', text): text += '.'
-        a = list(tts.synthesize(text, SynthesisConfig(length_scale=1.05))); hz = a[0].sample_rate
+        two = 1 if it.get('v') and 1 in tts else 0
+        a = list(tts[two].synthesize(text, SynthesisConfig(length_scale=1.2 if two else 1.05, speaker_id=1 if two else None))); hz = a[0].sample_rate
         x = np.concatenate([y for c in a for y in (c.audio_float_array, np.zeros(int(hz * .12), np.float32))])
         x = np.concatenate([x * (0.85 / max(0.05, float(np.abs(x).max()))), np.zeros(int(hz * .28), np.float32)])
         enc = lameenc.Encoder(); enc.set_bit_rate(40); enc.set_in_sample_rate(hz); enc.set_channels(1); enc.set_quality(2); enc.silence()

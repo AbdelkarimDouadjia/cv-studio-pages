@@ -1,9 +1,13 @@
 name: Sommet B2 news
-# Each morning: collects French news for the site in /sommet-b2 and records it with a French voice.
+# Each night: collects French news for the site in /sommet-b2 and records it with a French voice.
 # The result replaces the branch `sommet-news`. This workflow never changes `main`.
 on:
   schedule:
-    - cron: '17 4 * * *'
+    # GitHub often starts these some hours late, so the night has several tries. The last one wins.
+    - cron: '43 22 * * *'
+    - cron: '23 1 * * *'
+    - cron: '37 3 * * *'
+    - cron: '11 5 * * *'
   workflow_dispatch:
   push:
     branches: [main]

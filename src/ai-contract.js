@@ -59,6 +59,12 @@ function validSetting(key,value) {
   if (['visible','applyAccent'].includes(key)) return object(value) && Object.entries(value).every(([k,v])=>(key === 'visible' ? ['profile',...lists] : ['name','jobTitle','headings','headingLines','dates','linkIcons']).includes(k) && typeof v === 'boolean');
   return key === 'sectionOverrides' && object(value) && Object.entries(value).every(([k,v])=>/^[\w:-]+$/.test(k) && object(v) && Object.entries(v).every(([field,item])=>field === 'columns' ? ['one','two'].includes(item) : field === 'hideHeading' ? typeof item === 'boolean' : field === 'levelStyle' ? ['text','dots','bar','none'].includes(item) : field === 'spacing' && typeof item === 'number' && item >= .5 && item <= 2));
 }
+export function acceptsChange(kind, root, key, value) {
+  try { return Boolean(root === 'content' ? validContent(kind,key,value) : validSetting(key,value)); } catch { return false; }
+}
+export function clampRange(key, value) {
+  return ranges[key] && Number.isFinite(value) ? Math.max(ranges[key][0],Math.min(ranges[key][1],value)) : value;
+}
 export function validateProposal(proposal, kind) {
   assert(['resume','letter'].includes(kind),'Invalid document kind.');
   assert(object(proposal) && text(proposal.message) && Array.isArray(proposal.changes) && proposal.changes.length <= 100,'The model returned an invalid proposal.');

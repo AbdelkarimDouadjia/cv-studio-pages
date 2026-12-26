@@ -5,7 +5,8 @@ import {prepareDocument, checkpoint, restoreCheckpoint, languageVersion, importL
 import {readProvider, saveProvider, providerForKey} from './provider-storage.js';
 import {backupLimit, encryptBackup, decryptBackup} from './encrypted-backup.js';
 import {startLibrarySync} from './library-sync.js?v=3';
-import {backupFileName, githubDraftBackup} from './github-draft-backup.js';
+import {startGithubSync, readConnection, saveConnection} from './github-sync.js';
+import {packLibrary, unpackLibrary} from './text-files.js';
 
 const ASSETS = {
   resume: "public/assets/cv-page-1.png",
@@ -214,13 +215,25 @@ let aiKey = rememberedProvider.apiKey;
 if (aiKey) aiConfig = {provider: rememberedProvider.provider, baseUrl: rememberedProvider.baseUrl, model: rememberedProvider.model};
 let keyStorageError = '';
 function rememberProvider() {
-  try {saveProvider(localStorage,aiConfig,aiKey);keyStorageError='';}
+  try {
+    saveProvider(localStorage,aiConfig,aiKey);keyStorageError='';
+    if (aiKey) navigator.storage?.persist?.().catch(()=>{}); // ask the browser not to clear saved keys
+    githubSync?.changed();
+  }
   catch {keyStorageError='Browser storage is full or blocked. This key will not survive a refresh.';}
 }
 const aiSessions = new Map();
 let storageError = '';
 let lastStoredLibrary = '';
 let syncChanged;
+let githubSync = null;
+let githubConnection = githubPages ? readConnection(localStorage) : null;
+const CONSENT_KEY = 'cv-assistant-consent-v1';
+const aiDestination = () => aiConfig.provider==='custom' ? aiConfig.baseUrl : aiConfig.provider;
+const readConsent = () => { try {return Boolean(aiDestination()) && localStorage.getItem(CONSENT_KEY)===aiDestination();} catch {return false;} };
+function rememberConsent(agreed) {
+  try {agreed ? localStorage.setItem(CONSENT_KEY,aiDestination()) : localStorage.removeItem(CONSENT_KEY);} catch {}
+}
 let syncMessage = 'Checking online save…';
 let syncSignIn = false;
 const baseSettings = structuredClone(state.settings);
@@ -245,7 +258,7 @@ documents.resume.push({id: activeIds.resume, content: structuredClone(state.resu
 documents.letter.push({id: activeIds.letter, content: structuredClone(state.letter), settings: documentDefaults('letter'), photo: structuredClone(state.photo)});
 const starterDocuments = {resume:structuredClone(documents.resume[0]),letter:structuredClone(documents.letter[0])};
 try {
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+  const saved = unpackLibrary(localStorage.getItem(STORAGE_KEY));
   if (saved?.documents?.resume?.length && saved.documents.letter?.length) {
     documents = saved.documents;
     activeIds = saved.activeIds;
@@ -294,7 +307,7 @@ function persistDocument() {
 }
 
 function saveLibrary() {
-  const serialized = JSON.stringify({documents,activeIds,tracker:state.tracker});
+  const serialized = packLibrary({documents,activeIds,tracker:state.tracker});
   if (serialized !== lastStoredLibrary) {
     lastStoredLibrary = serialized;
     try { localStorage.setItem(STORAGE_KEY,serialized); storageError = ''; }
@@ -303,12 +316,14 @@ function saveLibrary() {
       if (!syncSignIn) setSyncStatus('Saving online…');
       syncChanged();
     }
+    githubSync?.changed();
   }
   const status = document.querySelector('[data-save-status]');
   if (status) { status.textContent = storageError || 'Saved on this device'; status.classList.toggle('save-error',Boolean(storageError)); }
 }
 
 function syncStatusHtml() {
+  if (githubPages) return githubConnection ? escapeHtml(syncMessage) : 'Not synced: connect GitHub to see your CVs on every device';
   if (!hosted) return '';
   if (!syncSignIn) return escapeHtml(syncMessage);
   const returnTo = '/?v=library-sync-3' + location.hash;
@@ -318,7 +333,7 @@ function syncStatusHtml() {
 function setSyncStatus(message,signIn=false) {
   syncMessage = message;
   syncSignIn = signIn;
-  document.querySelectorAll('[data-sync-status]').forEach(el=>{ el.innerHTML = syncStatusHtml(); });
+  document.querySelectorAll('[data-sync-status]').forEach(el=>{ el.innerHTML = syncStatusHtml(); el.classList.toggle('save-error',githubPages && signIn); });
 }
 
 function syncableDocuments() {
@@ -341,10 +356,31 @@ function loadSyncedDocuments(merged) {
     if (!documents[kind].some(doc=>doc.id===activeIds[kind])) activeIds[kind] = documents[kind][0].id;
   }
   if (previous !== currentDocument()) {
-    aiSessions.delete(activeIds[activeKind]);
+    if (!aiSessions.get(activeIds[activeKind])?.busy) aiSessions.delete(activeIds[activeKind]);
     loadDocument(activeKind);
   }
   render();
+}
+
+function connectGithub() {
+  githubSync?.stop();
+  githubSync = null;
+  if (!githubConnection) return;
+  syncMessage = 'Checking GitHub…';
+  githubSync = startGithubSync({connection:githubConnection,storage:localStorage,apply:loadSyncedDocuments,persist:saveLibrary,status:setSyncStatus,checkpoint,
+    read() { storeDocument(); return syncableDocuments(); },
+    defaults:(kind,language)=>({content:{...structuredClone(kind==='resume'?resumeSeed:letterSeed),
+        ...(kind==='resume'?{professionalTitle:'',extraDetails:{},sectionTitles:{},detailOrder:['email','phone','location','website','linkedin','github']}:{})},
+      settings:{...documentDefaults(kind),language:language==='fr'?'French':'English (UK)'},photo:defaultPhoto}),
+    readKeys() { try {return JSON.parse(localStorage.getItem('cv-assistant-providers-v1') || '{}');} catch {return {};} },
+    applyKeys(keys) {
+      for (const [provider,config] of Object.entries(keys)) if (Object.hasOwn(PROVIDERS,provider)) saveProvider(localStorage,{provider,baseUrl:String(config.baseUrl||''),model:String(config.model||'')},String(config.apiKey||''));
+      const id = readProvider(localStorage,aiConfig.provider).apiKey ? aiConfig.provider : Object.keys(PROVIDERS).find(provider=>readProvider(localStorage,provider).apiKey);
+      const {apiKey,...config} = readProvider(localStorage,id || aiConfig.provider);
+      aiKey = apiKey;aiConfig = config;
+      try {localStorage.setItem(AI_CONFIG_KEY,JSON.stringify(aiConfig));} catch {}
+      render();
+    }});
 }
 
 function undoRedo(delta) {
@@ -370,6 +406,7 @@ window.addEventListener("hashchange", () => {
 
 syncRoute();
 render();
+connectGithub();
 if (hosted) syncChanged = startLibrarySync({read:syncableDocuments,apply:loadSyncedDocuments,status:setSyncStatus,storage:localStorage});
 
 function syncRoute() {
@@ -870,7 +907,7 @@ function renderAiTools() {
         ${aiConfig.provider==='custom' ? `<label class="flow-label"><span>API base URL</span><input class="flow-input" type="url" data-ai-config="baseUrl" value="${escapeAttr(aiConfig.baseUrl)}" placeholder="https://api.example.com/v1"></label>` : ''}
         <label class="flow-label"><span>Model ID</span><input class="flow-input" data-ai-config="model" value="${escapeAttr(aiConfig.model)}" autocomplete="off"></label>
         <label class="flow-label"><span>API key</span><input class="flow-input" type="password" data-ai-key value="${escapeAttr(aiKey)}" autocomplete="off" spellcheck="false" placeholder="Paste your provider API key"></label>
-        <div class="connection-footer"><small data-key-storage-status>${escapeHtml(keyStorageError || 'Keys are remembered in this browser, separately for each provider. Use Forget key on shared devices. API usage is billed by your provider.')}</small><button class="outline-small" data-assistant-action="test-connection" ${session.connectionBusy || session.busy ? 'disabled':''}>${uiIcon('plug-zap')}${session.connectionBusy?'Checking...':'Test connection'}</button><button class="outline-small" data-assistant-action="forget-key">${uiIcon('key-round')}Forget key</button></div>
+        <div class="connection-footer"><small data-key-storage-status>${escapeHtml(keyStorageError || (githubConnection?.passphrase ? 'Saved in this browser and, encrypted, on GitHub for your other devices.' : 'Saved in this browser, separately for each provider.') + ' Use Forget key on shared devices. API usage is billed by your provider.')}</small><button class="outline-small" data-assistant-action="test-connection" ${session.connectionBusy || session.busy ? 'disabled':''}>${uiIcon('plug-zap')}${session.connectionBusy?'Checking...':'Test connection'}</button><button class="outline-small" data-assistant-action="forget-key">${uiIcon('key-round')}Forget key</button></div>
         ${session.connectionResult ? `<p class="connection-result ${session.connectionResult.ok?'connection-success':'assistant-error'}" role="status">${escapeHtml(session.connectionResult.message)}</p>`:''}
       </div>
     </details>
@@ -899,7 +936,7 @@ function assistantSession() {
     const doc=currentDocument();
     let pending={};
     try {if(doc.pendingProposal) pending={...doc.pendingProposal,source:{...structuredClone(doc),content:{...doc.content,...doc.pendingProposal.source.content},settings:{...doc.settings,...doc.pendingProposal.source.settings}},proposal:validateProposal(doc.pendingProposal.proposal,activeKind)};} catch {}
-    aiSessions.set(id,{draft:doc.assistantDraft,consent:false,busy:false,error:'',proposal:null,referenceId:'',...pending});
+    aiSessions.set(id,{draft:doc.assistantDraft,consent:readConsent(),busy:false,error:'',proposal:null,referenceId:'',...pending});
   }
   return aiSessions.get(id);
 }
@@ -917,7 +954,7 @@ function renderDocumentBar() {
     const label=language==='fr'?'Français':'English';
     return `<button data-language-version="${language}" aria-pressed="${doc.language===language}" title="${exists?'Open':'Create'} ${label} version">${!exists?uiIcon('plus'):''}${label}</button>`;
   }).join('');
-  return `<div class="document-bar"><div class="document-identity"><button class="document-name" data-modal="filename" title="Rename document">${escapeHtml(doc.content.title)}${uiIcon('pencil')}</button><span data-save-status class="save-state ${storageError?'save-error':''}" role="status">${escapeHtml(storageError || 'Saved on this device')}</span></div><div class="document-controls"><div class="version-switch" role="group" aria-label="Language versions">${versionButtons}</div><select class="document-status" aria-label="Document status" data-document-status>${['draft','ready','submitted'].map(status=>`<option value="${status}" ${doc.status===status?'selected':''}>${status[0].toUpperCase()+status.slice(1)}</option>`).join('')}</select><button class="icon-mini" data-action="duplicate-document" aria-label="Duplicate document" title="Duplicate document">${uiIcon('copy')}</button><button class="icon-mini" data-modal="revisions" aria-label="Saved checkpoints" title="Saved checkpoints">${uiIcon('history')}</button></div>${doc.needsTranslation ? `<div class="translation-notice">${uiIcon('languages')} <span>${doc.language==='fr'?'French':'English'} draft · Translation not applied</span><button data-assistant-action="translate">${assistantSession().proposal?'Review translation':'Translate with assistant'}</button></div>`:''}</div>`;
+  return `<div class="document-bar"><div class="document-identity"><button class="document-name" data-modal="filename" title="Rename document">${escapeHtml(doc.content.title)}${uiIcon('pencil')}</button><span data-save-status class="save-state ${storageError?'save-error':''}" role="status">${escapeHtml(storageError || 'Saved on this device')}</span>${githubConnection ? '<span data-sync-status class="save-state" role="status">'+syncStatusHtml()+'</span>' : ''}</div><div class="document-controls"><div class="version-switch" role="group" aria-label="Language versions">${versionButtons}</div><select class="document-status" aria-label="Document status" data-document-status>${['draft','ready','submitted'].map(status=>`<option value="${status}" ${doc.status===status?'selected':''}>${status[0].toUpperCase()+status.slice(1)}</option>`).join('')}</select><button class="icon-mini" data-action="duplicate-document" aria-label="Duplicate document" title="Duplicate document">${uiIcon('copy')}</button><button class="icon-mini" data-modal="revisions" aria-label="Saved checkpoints" title="Saved checkpoints">${uiIcon('history')}</button></div>${doc.needsTranslation ? `<div class="translation-notice">${uiIcon('languages')} <span>${doc.language==='fr'?'French':'English'} draft · Translation not applied</span><button data-assistant-action="translate">${assistantSession().proposal?'Review translation':'Translate with assistant'}</button></div>`:''}</div>`;
 }
 
 function switchLanguage(language) {
@@ -1023,8 +1060,8 @@ function renderLibrary(isResume) {
       </aside>
       <main class="library-main">
         <h1>${isResume ? "My Resumes" : "My Cover Letters"}</h1>
-        ${hosted ? `<p class="save-state" data-sync-status role="status">${syncStatusHtml()}</p>` : ''}
-        <div class="library-toolbar"><p>${documents[activeKind].length} ${isResume ? 'resumes' : 'cover letters'}</p>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}GitHub backup</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><button class="outline-small" data-modal="encrypted-backup">${uiIcon('lock')}Secure backup</button><button class="outline-small" data-modal="more">${uiIcon('folder-open')}Manage documents</button></div>
+        ${hosted || githubPages ? `<p class="save-state" data-sync-status role="status">${syncStatusHtml()}</p>` : ''}
+        <div class="library-toolbar"><p>${documents[activeKind].length} ${isResume ? 'resumes' : 'cover letters'}</p>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}${githubConnection ? 'GitHub sync' : 'Connect GitHub'}</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><button class="outline-small" data-modal="encrypted-backup">${uiIcon('lock')}Secure backup</button><button class="outline-small" data-modal="more">${uiIcon('folder-open')}Manage documents</button></div>
         <div class="library-grid">
           <button class="new-doc" data-action="new-document">${icon.plus}<span>${isResume ? "New resume" : "New letter"}</span></button>
           ${documents[activeKind].map(d=>`<div class="library-document"><button class="doc-thumb" data-document-open="${escapeAttr(d.id)}" aria-label="Open ${escapeAttr(d.content.title)}"><span class="library-preview">${thumbnail(d)}</span></button><div class="library-title">${escapeHtml(d.content.title)}</div><div class="library-meta"><span class="language-tag">${d.language.toUpperCase()}</span><span>${escapeHtml(d.needsTranslation?'Translation pending':d.status)}</span><time datetime="${escapeAttr(d.updatedAt)}">${escapeHtml(new Date(d.updatedAt).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}))}</time></div><div class="library-actions"><button class="outline-small" data-library-edit="${escapeAttr(d.id)}">${uiIcon('pencil')}Rename</button><button class="outline-small" data-library-copy="${escapeAttr(d.id)}">${uiIcon('copy')}Duplicate</button></div></div>`).join('')}
@@ -1479,7 +1516,7 @@ function renderModal() {
     tracker: "Job Tracker",
     revisions: "Saved checkpoints",
     "encrypted-backup": "Secure backup",
-    'github-backup': 'GitHub backup',
+    'github-backup': 'GitHub sync',
   };
   const title = state.ui.modal === 'add-content' ? 'Add content' : state.ui.modal === 'section-heading' ? 'Edit Heading' : titleMap[state.ui.modal] || "Details";
   return `
@@ -1495,18 +1532,22 @@ function renderModal() {
 
 function renderModalBody(kind) {
   if (kind === 'github-backup') {
+    const tokenLink = 'https://github.com/settings/personal-access-tokens/new?name=CV+Studio&description=Sync+my+CVs&expires_in=366&contents=write';
     return `<div class="modal-stack">
-      ${defaultDraftRepo ? `<a class="outline-small" target="_blank" rel="noopener" href="https://github.com/${defaultDraftRepo}/blob/main/${backupFileName}">${uiIcon('external-link')}Open private backup on GitHub</a>` : ''}
-      <label class="outline-small">${uiIcon('upload')}Import backup file<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label>
-      <details><summary>Save or restore directly</summary><div class="modal-stack">
-        <p>Use a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained GitHub token</a> limited to your private backup repository, with Contents read/write access. The token is not saved.</p>
-        <label class="flow-label"><span>Private repository</span><input class="flow-input" data-backup-repo value="${escapeAttr(defaultDraftRepo)}" placeholder="owner/repository" autocapitalize="off" spellcheck="false"></label>
-        <label class="flow-label"><span>GitHub token</span><input class="flow-input" data-github-token type="password" autocomplete="off"></label>
-        <button class="outline-small" data-github-backup="restore">${uiIcon('download')}Restore from GitHub</button>
-        <button class="outline-small" data-github-backup="save">${uiIcon('upload')}Save to GitHub</button>
-        <small>Save updates the shared backup for both CVs and letters. Restore adds editable copies. API keys are not included. Saves are manual.</small>
-      </div></details>
-      <p role="status" data-github-backup-status></p>
+      ${githubConnection ? `<p>Your ${githubConnection.passphrase ? 'CVs, letters and AI keys' : 'CVs and letters'} sync with <a href="https://github.com/${escapeAttr(githubConnection.repository)}" target="_blank" rel="noopener">${escapeHtml(githubConnection.repository)}</a>.</p>
+        <p class="save-state" data-sync-status role="status">${syncStatusHtml()}</p>
+        <button class="download-button" data-github-connect="sync">${uiIcon('refresh-cw')}Sync now</button>
+        <button class="outline-small" data-github-connect="disconnect">Disconnect this device</button>` : `<p>Connect once on each device. Your CVs then load and save by themselves, including changes made by Claude or ChatGPT.</p>
+        <ol><li><a href="${tokenLink}" target="_blank" rel="noopener">Create a GitHub token</a>. Under Repository access choose <strong>Only select repositories</strong>, then your drafts repository. Contents must be <strong>Read and write</strong>.</li><li>Paste it here.</li></ol>`}
+      <form class="modal-stack" data-github-form>
+        ${githubConnection ? '' : `<label class="flow-label"><span>Private repository</span><input class="flow-input" data-connect-repo value="${escapeAttr(defaultDraftRepo)}" placeholder="owner/repository" autocapitalize="off" spellcheck="false" required></label>
+        <label class="flow-label"><span>GitHub token</span><input class="flow-input" data-connect-token type="password" autocomplete="off" placeholder="github_pat_…" required></label>`}
+        <label class="flow-label"><span>${githubConnection?.passphrase ? 'Change the passphrase' : 'Passphrase to sync AI keys (optional)'}</span><input class="flow-input" data-connect-passphrase type="password" autocomplete="off" minlength="16" placeholder="At least 16 characters"></label>
+        <small>${githubConnection ? 'Use the same passphrase on all your devices.' : 'With a passphrase, your AI keys are encrypted and follow you to your other devices. The token and passphrase stay in this browser, so don’t connect on a shared computer.'}</small>
+        <button class="${githubConnection ? 'outline-small' : 'download-button'}">${githubConnection ? 'Save passphrase' : 'Connect'}</button>
+      </form>
+      <p role="alert" class="assistant-error" data-connect-error hidden></p>
+      <details><summary>Import a backup file</summary><div class="modal-stack"><label class="outline-small">${uiIcon('upload')}Import backup file<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label></div></details>
     </div>`;
   }
   if (kind === 'encrypted-backup') {
@@ -1580,7 +1621,7 @@ function renderModalBody(kind) {
     </div>`;
   }
   if (kind === "more") {
-    return `<div class="modal-stack"><button class="outline-small" data-action="rename-doc">Rename document</button><button class="outline-small" data-action="duplicate-doc">Duplicate document</button><button class="outline-small" data-modal="filename">Manage download filename</button>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}GitHub backup</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><label class="outline-small">${uiIcon('upload')}Import backup<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label><label><input type="checkbox" data-replace-pdf-drafts> Replace drafts that have the same original PDF</label><button class="delete-button" data-action="reset-doc">Reset to uploaded content</button></div>`;
+    return `<div class="modal-stack"><button class="outline-small" data-action="rename-doc">Rename document</button><button class="outline-small" data-action="duplicate-doc">Duplicate document</button><button class="outline-small" data-modal="filename">Manage download filename</button>${githubPages ? `<button class="outline-small" data-modal="github-backup">${uiIcon('cloud')}GitHub sync</button>` : ''}<button class="outline-small" data-action="backup">${uiIcon('download')}Export backup</button><label class="outline-small">${uiIcon('upload')}Import backup<input class="visually-hidden" type="file" accept=".json,application/json" data-backup-input></label><label><input type="checkbox" data-replace-pdf-drafts> Replace drafts that have the same original PDF</label><button class="delete-button" data-action="reset-doc">Reset to uploaded content</button></div>`;
   }
   if (kind === "filename") {
     const { isResume } = getContext();
@@ -1640,14 +1681,14 @@ function bindEvents() {
   document.querySelector('[data-ai-draft]')?.addEventListener('input',event=>{setAssistantDraft(event.target.value);});
   document.querySelector('[data-ai-job]')?.addEventListener('input',event=>{currentDocument().jobPosting=event.target.value;saveLibrary();});
   document.querySelector('[data-ai-reference]')?.addEventListener('change',event=>{assistantSession().referenceId=event.target.value;assistantSession().consent=false;render();});
-  document.querySelector('[data-ai-consent]')?.addEventListener('change',event=>{assistantSession().consent=event.target.checked;});
+  document.querySelector('[data-ai-consent]')?.addEventListener('change',event=>{assistantSession().consent=event.target.checked;rememberConsent(event.target.checked);});
   document.querySelector('[data-ai-key]')?.addEventListener('input',event=>{
     aiKey=event.target.value.trim();
     const detected=providerForKey(aiKey);
     if(detected && detected!==aiConfig.provider && aiConfig.provider!=='custom') {
       const saved=readProvider(localStorage,detected);
       aiConfig={provider:detected,baseUrl:saved.baseUrl,model:saved.model};
-      for(const session of aiSessions.values()) {session.consent=false;session.connectionResult=null;}
+      for(const session of aiSessions.values()) {session.consent=readConsent();session.connectionResult=null;}
       rememberProvider();
       try {localStorage.setItem(AI_CONFIG_KEY,JSON.stringify(aiConfig));} catch {}
       render();document.querySelector('[data-ai-key]')?.focus();return;
@@ -1662,7 +1703,7 @@ function bindEvents() {
     const key=el.dataset.aiConfig;
     if(key==='provider') {rememberProvider();const saved=readProvider(localStorage,el.value);aiKey=saved.apiKey;aiConfig={provider:saved.provider,baseUrl:saved.baseUrl,model:saved.model};}
     else aiConfig[key]=el.value.trim();
-    for(const session of aiSessions.values()) {session.consent=false;session.connectionResult=null;}
+    for(const session of aiSessions.values()) {session.consent=readConsent();session.connectionResult=null;}
     rememberProvider();
     try {localStorage.setItem(AI_CONFIG_KEY,JSON.stringify(aiConfig));} catch {}
     render();
@@ -1670,7 +1711,7 @@ function bindEvents() {
   document.querySelectorAll('[data-ai-prompt]').forEach(el=>el.addEventListener('click',()=>{
     const kind=el.dataset.aiPrompt;
     if(kind==='translate' && !currentDocument().needsTranslation) {switchLanguage(currentDocument().language==='fr'?'en':'fr');return;}
-    setAssistantDraft(kind==='translate'?translationPrompt(currentDocument().language):kind==='tailor'?`Tailor this ${activeKind==='resume'?'CV':'cover letter'} to the pasted job posting. Improve all relevant content, ordering and design, keep it concise, and preserve factual accuracy. Explain any missing qualifications instead of inventing them.`:'Review this document for clarity, factual consistency, spelling, relevance and layout. Suggest improvements and flag missing information.');
+    setAssistantDraft(kind==='translate'?translationPrompt(currentDocument().language):kind==='tailor'?`Tailor this ${activeKind==='resume'?'CV':'cover letter'} to the pasted job posting. Improve all relevant content and ordering, keep it concise, and preserve factual accuracy. Explain any missing qualifications instead of inventing them.`:'Review this document for clarity, factual consistency, spelling, relevance and layout. Suggest improvements and flag missing information.');
     render();document.querySelector('[data-ai-draft]')?.focus();
   }));
   document.querySelectorAll('[data-assistant-action]').forEach(el=>el.addEventListener('click',()=>{
@@ -1679,7 +1720,7 @@ function bindEvents() {
     if(action==='apply' || action==='apply-copy') {applyAssistant(action==='apply-copy');return;}
     if(action==='cancel') {session.controller?.abort();return;}
     if(action==='discard') {session.proposal=null;delete currentDocument().pendingProposal;}
-    if(action==='forget-key') {aiKey='';rememberProvider();session.consent=false;session.connectionResult=null;}
+    if(action==='forget-key') {aiKey='';rememberProvider();rememberConsent(false);session.consent=false;session.connectionResult=null;}
     if(action==='translate') {setAssistantDraft(translationPrompt(currentDocument().language));navigate(activeKind==='resume'?'resume/ai':'cover-letter/ai');}
     if(action==='translation-done') currentDocument().needsTranslation=false;
     if(action==='checkpoint') {storeDocument();checkpoint(currentDocument(),document.querySelector('[data-checkpoint-name]').value.trim().slice(0,120)||'Saved checkpoint');}
@@ -1735,8 +1776,9 @@ function bindEvents() {
   document.querySelectorAll('[data-secure-backup]').forEach(button => {
     button.addEventListener('click', () => runSecureBackup(button.dataset.secureBackup));
   });
-  document.querySelectorAll('[data-github-backup]').forEach(button => {
-    button.addEventListener('click', () => runGithubBackup(button.dataset.githubBackup));
+  document.querySelector('[data-github-form]')?.addEventListener('submit',submitGithubConnection);
+  document.querySelectorAll('[data-github-connect]').forEach(button => {
+    button.addEventListener('click', () => button.dataset.githubConnect === 'sync' ? githubSync?.now() : disconnectGithub());
   });
   document.querySelector('[data-secure-backup-file]')?.addEventListener('change', event => {
     const file = event.target.files?.[0];
@@ -2163,7 +2205,7 @@ function restoreDocumentBackup(source, replacePdfDrafts = false) {
     }
   }
   const nextIds = {...activeIds,[kind]:imported[kind][0].id};
-  try {localStorage.setItem(STORAGE_KEY,JSON.stringify({documents:nextDocuments,activeIds:nextIds,tracker:state.tracker}));}
+  try {localStorage.setItem(STORAGE_KEY,packLibrary({documents:nextDocuments,activeIds:nextIds,tracker:state.tracker}));}
   catch {throw new Error('This browser does not have enough storage to import the backup.');}
   documents = nextDocuments;
   activeIds = nextIds;
@@ -2174,32 +2216,27 @@ function restoreDocumentBackup(source, replacePdfDrafts = false) {
   showToast(`${imported.resume.length + imported.letter.length} documents imported. Your first imported document is open.`);
 }
 
-let githubBackupBusy = false;
-async function runGithubBackup(action) {
-  if (githubBackupBusy) return;
-  if (action === 'save' && !confirm('Update the private GitHub backup with the drafts in this browser? The previous backup remains in the repository history.')) return;
-  const status = document.querySelector('[data-github-backup-status]');
-  const tokenInput = document.querySelector('[data-github-token]');
-  const repository = document.querySelector('[data-backup-repo]').value.trim();
-  const token = tokenInput.value.trim();
-  githubBackupBusy = true;
-  const buttons = [...document.querySelectorAll('[data-github-backup]')];
-  buttons.forEach(button => {button.disabled = true;});
-  status.textContent = action === 'save' ? 'Saving to GitHub...' : 'Restoring from GitHub...';
-  try {
-    if (action === 'save') {
-      await githubDraftBackup({repository,token,snapshot:await documentBackup()});
-      status.textContent = 'Private backup saved. Restore it on your other computer when you are ready.';
-    } else {
-      restoreDocumentBackup(await githubDraftBackup({repository,token}));
-    }
-    tokenInput.value = '';
-  } catch (error) {
-    status.textContent = error.message || 'Could not access the GitHub backup.';
-  } finally {
-    githubBackupBusy = false;
-    buttons.forEach(button => {button.disabled = false;});
-  }
+function submitGithubConnection(event) {
+  event.preventDefault();
+  const field = name => event.target.querySelector(`[data-connect-${name}]`)?.value.trim();
+  const passphrase = field('passphrase') || githubConnection?.passphrase || '';
+  const next = githubConnection ? {...githubConnection,passphrase} : {repository:field('repo'),token:field('token'),passphrase};
+  const error = !/^[\w-]+\/[\w.-]+$/.test(next.repository) || /\/\.{1,2}$/.test(next.repository) ? 'Enter the private repository as owner/repository.'
+    : !next.token.startsWith('github_pat_') ? 'Enter a fine-grained token. It starts with github_pat_.'
+    : passphrase && passphrase.length < 16 ? 'Use a passphrase of at least 16 characters.' : '';
+  if (error) { const box = document.querySelector('[data-connect-error]'); box.textContent = error; box.hidden = false; return; }
+  try { saveConnection(localStorage,next); } catch { showToast('This browser does not have enough storage.'); return; }
+  githubConnection = next;
+  connectGithub();
+  render();
+}
+function disconnectGithub() {
+  githubSync?.stop();
+  githubSync = null;
+  githubConnection = null;
+  saveConnection(localStorage,null);
+  render();
+  showToast('Disconnected. Your CVs and AI keys are still on this device and on GitHub.');
 }
 
 let backupBusy = false;
@@ -2260,7 +2297,7 @@ function restoreSecureBackup(snapshot) {
   storeDocument();
   const next = {resume:[...documents.resume,...imported.resume],letter:[...documents.letter,...imported.letter]};
   try {
-    localStorage.setItem(STORAGE_KEY,JSON.stringify({documents:next,activeIds,tracker:state.tracker}));
+    localStorage.setItem(STORAGE_KEY,packLibrary({documents:next,activeIds,tracker:state.tracker}));
   } catch {
     throw new Error('There isn’t enough space in this browser. Your backup is still available.');
   }

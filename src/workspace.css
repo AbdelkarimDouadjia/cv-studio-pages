@@ -97,3 +97,5 @@
 }
 .cloud-save-status { margin: 0; padding: 0.25rem 1rem; }
 [data-sync-status] a { color: inherit; text-decoration: underline; }
+
+.modal-card { max-width:calc(100vw - 48px); }
